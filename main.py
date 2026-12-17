@@ -21,7 +21,7 @@ from flask import Flask, jsonify, request
 from flask_cors import CORS
 from google.protobuf import json_format
 
-import FreeFire_pb2   # ← NEW: use LoginRes schema
+import FreeFire_pb2   # LoginRes schema for JWT extraction
 
 # === Settings (OB56) ===
 MAIN_KEY = b"4>!?DMF*4U+:T$.4"
@@ -111,7 +111,7 @@ def decode_jwt_claims(token: str) -> Dict[str, Any]:
         return {}
 
 
-# === NEW: Protobuf LoginRes based JWT extraction ===
+# === Protobuf LoginRes based JWT extraction ===
 def _find_proto_start(data: bytes) -> int:
     """LoginRes protobuf kabhi kabhi junk bytes ke baad start hota hai."""
     idx = data.find(b"\x12\x03IND")
@@ -199,10 +199,14 @@ def extract_login_response(resp_bytes: bytes) -> Tuple[str, Dict[str, Any]]:
     return "", {}
 
 
-def build_login_req_raw(open_id: str, access_token: str, region: str) -> bytes:
+def build_login_req_raw(open_id: str, access_token: str, region: str, platform: str = "4") -> bytes:
     """
     OB56 raw MajorLogin protobuf — exact fields from working capture.
+    platform: inspect/guest se aata hai (default "4").
+    Fields 23 (open_id_type), 99 (orign_platform_type), 100 (platform) dynamic.
     """
+    plat = str(platform) if platform is not None else "4"
+
     fields = {
         3:  time.strftime("%Y-%m-%d %H:%M:%S"),
         4:  "free fire",
@@ -223,7 +227,7 @@ def build_login_req_raw(open_id: str, access_token: str, region: str) -> bytes:
         20: "182.69.243.141",
         21: "hi",
         22: open_id,
-        23: "4",
+        23: plat,          # ← platform dynamic (open_id_type)
         24: "Handheld",
         25: "MI 9 SE",
         26: region.upper(),
@@ -253,13 +257,13 @@ def build_login_req_raw(open_id: str, access_token: str, region: str) -> bytes:
         87: 8191,
         88: 4,
         92: 8780,
-        93: "android_max",
+        93: "android",
         94: "7428b253de6c1640148c604a1ebbfebdfa",
         95: 111207,
         96: '{"cur_rate":[60,45,90],"support_etc2":true}',
         97: 1,
-        99: "4",
-        100: "4",
+        99: plat,          # ← platform dynamic (orign_platform_type)
+        100: plat,         # ← platform dynamic
         104: 12780,
         105: 1,
         106: "https://dl-tata.freefireind.in/live/ABHotUpdates/|https://core-tata.freefireind.in/live/ABHotUpdates/|ac2c27398b1d5d95a4b6b6e04fa94066",
@@ -366,6 +370,7 @@ def major_login(open_id: str, access_token: str, platform: str = "4", region: st
         open_id=open_id,
         access_token=access_token,
         region=region,
+        platform=platform,     # ← pass platform
     )
     payload = aes_cbc_encrypt(MAIN_KEY, MAIN_IV, proto_bytes)
     headers = {
@@ -384,7 +389,6 @@ def major_login(open_id: str, access_token: str, platform: str = "4", region: st
     if resp.status_code != 200:
         raise Exception(f"MajorLogin HTTP {resp.status_code}: {resp.content[:150]}")
 
-    # ← NEW: LoginRes-based JWT extraction
     jwt_token, meta = extract_login_response(resp.content)
     if not jwt_token:
         raise Exception(
@@ -401,11 +405,7 @@ def major_login(open_id: str, access_token: str, platform: str = "4", region: st
         or region
         or "IND"
     ).upper()
-    account_id = str(
-        meta.get("account_id")
-        or claims.get("account_id")
-        or ""
-    )
+    account_id = str(meta.get("account_id") or claims.get("account_id") or "")
 
     return {
         "region": region_out,
